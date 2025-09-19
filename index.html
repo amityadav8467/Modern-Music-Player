@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Modern Music Player</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    
+    <!-- jsmediatags for reading audio metadata -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.5/jsmediatags.min.js"></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --bg-color: #111827; /* gray-900 */
+            --panel-color: rgba(31, 41, 55, 0.5); /* gray-800/50 */
+            --sidebar-color: rgba(17, 24, 39, 0.5); /* gray-900/50 */
+            --controls-color: rgba(31, 41, 55, 0.7); /* gray-800/70 */
+            --text-primary: #f9fafb; /* gray-50 */
+            --text-secondary: #9ca3af; /* gray-400 */
+            --text-tertiary: #6b7280; /* gray-500 */
+            --accent-color: #3b82f6; /* blue-500 */
+            --hover-bg-color: rgba(55, 65, 81, 0.5); /* gray-700/50 */
+            --like-color: #ec4899; /* pink-500 */
+            --playing-hover-bg-color: #1d4ed8; /* blue-700 */
+        }
+        
+        html.light {
+            --bg-color: #f3f4f6; /* gray-100 */
+            --panel-color: rgba(255, 255, 255, 0.8);
+            --sidebar-color: rgba(229, 231, 235, 0.8); /* gray-200/80 */
+            --controls-color: rgba(255, 255, 255, 0.9);
+            --text-primary: #1f2937; /* gray-800 */
+            --text-secondary: #4b5563; /* gray-600 */
+            --text-tertiary: #6b7280; /* gray-500 */
+            --hover-bg-color: rgba(229, 231, 235, 0.8); /* gray-200/80 */
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-secondary);
+            transition: background-color 0.3s, color 0.3s;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+        
+        #now-playing-panel, #playlist-panel, #controls-panel, #playlists-sidebar {
+            background-color: var(--panel-color);
+            transition: background-color 0.3s;
+        }
+
+        #playlists-sidebar { background-color: var(--sidebar-color); }
+        #controls-panel { background-color: var(--controls-color); }
+        #song-title, #control-song-title, .playlist-item p:first-child, h3, h4 { color: var(--text-primary); }
+        .playlist-item:hover, .playlist-menu-item:hover { background-color: var(--hover-bg-color); }
+
+        .player-grid {
+            display: grid;
+            grid-template-columns: 250px 1fr 300px;
+            grid-template-rows: 1fr auto;
+            height: 100vh;
+            max-height: 100vh;
+            gap: 1.5rem;
+            transition: grid-template-columns 0.3s ease-in-out;
+        }
+        @media (max-width: 1024px) {
+            .player-grid {
+                grid-template-columns: 1fr;
+                grid-template-rows: auto auto 1fr auto; /* Sidebar, NowPlaying, Playlist, Controls */
+            }
+            #playlists-sidebar { grid-row: 1; }
+            #now-playing-panel { grid-row: 2; display: none; } /* Hide main album art on mobile for space */
+            #playlist-panel { grid-row: 3; }
+            #controls-panel { grid-row: 4; }
+        }
+        .progress-bar-container input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none; appearance: none; width: 16px; height: 16px; background: var(--text-primary); border-radius: 50%; cursor: pointer; transform: scale(0); transition: transform 0.2s ease-in-out;
+        }
+        .progress-bar-container:hover input[type="range"]::-webkit-slider-thumb { transform: scale(1); }
+        .playlist-item.playing, .playlist-menu-item.active { background-color: var(--accent-color); color: white; }
+        .playlist-item.playing:hover { background-color: var(--playing-hover-bg-color); }
+        .playlist-item.playing p, .playlist-menu-item.active span { color: white !important; }
+        .control-button.active, .sort-btn.active, .like-btn.active { color: var(--accent-color); }
+        .like-btn.liked { color: var(--like-color); }
+        #visualizer { position: absolute; bottom: 0; left: 0; width: 100%; height: 150px; z-index: -1; opacity: 0.15; mask-image: linear-gradient(to top, black 50%, transparent 100%); }
+        .context-menu {
+            position: absolute;
+            z-index: 10;
+            background-color: var(--controls-color);
+            border: 1px solid var(--hover-bg-color);
+            border-radius: 8px;
+            padding: 8px;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+
+        #playlists-sidebar > *:not(#sidebar-toggle-btn), 
+        #now-playing-panel > *:not(#now-playing-toggle-btn) {
+            transition: opacity 0.2s ease;
+        }
+
+        #playlists-sidebar.collapsed > *:not(#sidebar-toggle-btn),
+        #now-playing-panel.collapsed > *:not(#now-playing-toggle-btn) {
+            opacity: 0;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="player-grid p-6">
+        <!-- Playlists Sidebar -->
+        <div id="playlists-sidebar" class="backdrop-blur-md rounded-lg flex flex-col relative">
+            <button id="sidebar-toggle-btn" class="absolute top-4 -right-3 z-10 w-6 h-6 bg-[var(--controls-color)] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--hover-bg-color)] transition-colors">
+                <i class="ph ph-caret-left text-lg"></i>
+            </button>
+            <div class="p-4 flex-grow overflow-y-auto">
+                <h4 class="text-lg font-bold mb-4 px-2">Library</h4>
+                <ul id="playlist-menu" class="space-y-1">
+                    <!-- Playlist menu items will be injected here -->
+                </ul>
+            </div>
+            <div class="p-4 border-t border-white/10">
+                <button id="new-playlist-btn" class="w-full text-center text-sm flex items-center justify-center gap-2 py-2 rounded-lg hover:bg-[var(--hover-bg-color)] transition-colors">
+                    <i class="ph ph-plus-circle text-lg"></i>
+                    <span>New Playlist</span>
+                </button>
+            </div>
+        </div>
+        
+        <!-- Playlist View -->
+        <div id="playlist-panel" class="backdrop-blur-md rounded-lg flex flex-col overflow-hidden">
+             <div class="p-6 pb-2 border-b border-white/10">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 id="playlist-title" class="text-xl font-semibold">All Songs</h3>
+                    <div class="flex items-center gap-2">
+                        <button id="theme-toggle-btn" class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-[var(--hover-bg-color)] transition-colors"><i class="ph ph-sun text-xl"></i></button>
+                        <button id="add-song-btn" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-full transition-colors text-sm flex items-center gap-2">
+                            <i class="ph ph-plus"></i>
+                            <span>Add Songs</span>
+                        </button>
+                    </div>
+                    <input type="file" id="song-file-input" multiple accept="audio/*" class="hidden">
+                </div>
+                <div class="relative mb-4">
+                    <input type="text" id="search-input" placeholder="Search playlist..." class="w-full bg-black/20 border border-white/10 rounded-full py-2 px-4 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 placeholder-[var(--text-tertiary)]">
+                    <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]"></i>
+                </div>
+                 <div class="flex justify-between items-center text-sm text-[var(--text-tertiary)] pb-2">
+                     <span>Sort by:</span>
+                     <div class="flex gap-4">
+                         <button class="sort-btn active" data-sort="default">Default</button>
+                         <button class="sort-btn" data-sort="title">Title</button>
+                         <button class="sort-btn" data-sort="artist">Artist</button>
+                     </div>
+                 </div>
+            </div>
+            <div class="overflow-y-auto p-6 pt-2 flex-grow">
+                <ul id="playlist" class="space-y-2">
+                    <div id="empty-playlist" class="text-center py-10">
+                        <i class="ph ph-music-notes-plus text-5xl text-[var(--text-tertiary)]"></i>
+                        <p class="mt-2">Your playlist is empty</p>
+                    </div>
+                </ul>
+            </div>
+            <div class="p-4 border-t border-white/10">
+                <button id="clear-playlist-btn" class="w-full text-center text-sm text-red-500 hover:text-red-400 font-medium">Clear Playlist</button>
+            </div>
+        </div>
+
+        <!-- Album Art and Now Playing -->
+        <div id="now-playing-panel" class="backdrop-blur-md rounded-lg p-6 flex flex-col items-center justify-center text-center relative">
+             <button id="now-playing-toggle-btn" class="absolute top-4 -left-3 z-10 w-6 h-6 bg-[var(--controls-color)] rounded-full flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--hover-bg-color)] transition-colors">
+                <i class="ph ph-caret-right text-lg"></i>
+            </button>
+            <canvas id="visualizer"></canvas>
+            <img id="album-art" src="https://placehold.co/400x400/1f2937/9ca3af?text=Music" alt="Album Art" class="w-full max-w-[250px] aspect-square rounded-lg shadow-2xl mb-6 object-cover">
+            <div>
+                <h2 id="song-title" class="text-2xl font-bold">No Song Playing</h2>
+                <p id="song-artist" class="text-md">Add songs to the library</p>
+            </div>
+             <button id="main-like-btn" class="like-btn absolute top-4 right-4 text-2xl text-gray-500 hover:text-[var(--like-color)] transition-colors"><i class="ph ph-heart"></i></button>
+        </div>
+
+        <!-- Controls -->
+        <div id="controls-panel" class="backdrop-blur-md rounded-lg p-4 col-span-1 lg:col-span-3 flex items-center gap-6">
+            <div class="flex items-center gap-4 w-1/4">
+                 <img id="control-album-art" src="https://placehold.co/64x64/1f2937/9ca3af?text=." alt="Album Art" class="w-16 h-16 rounded-md shadow-lg object-cover hidden md:block">
+                 <div>
+                    <p id="control-song-title" class="font-semibold truncate">No Song</p>
+                    <p id="control-song-artist" class="text-sm truncate">Select a song</p>
+                 </div>
+            </div>
+
+            <div class="flex-grow flex flex-col items-center gap-2 w-1/2">
+                 <div class="flex items-center gap-4">
+                    <button id="shuffle-btn" class="control-button text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-2xl"><i class="ph ph-shuffle"></i></button>
+                    <button id="prev-btn" class="text-[var(--text-primary)] hover:opacity-80 transition-colors text-3xl"><i class="ph ph-skip-back"></i></button>
+                    <button id="play-pause-btn" class="bg-blue-600 hover:bg-blue-500 w-14 h-14 rounded-full flex items-center justify-center text-white transition-colors text-3xl shadow-lg">
+                        <i id="play-pause-icon" class="ph ph-play"></i>
+                    </button>
+                    <button id="next-btn" class="text-[var(--text-primary)] hover:opacity-80 transition-colors text-3xl"><i class="ph ph-skip-forward"></i></button>
+                    <button id="repeat-btn" class="control-button text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-2xl"><i class="ph ph-repeat"></i></button>
+                </div>
+                <div class="w-full flex items-center gap-3 progress-bar-container">
+                    <span id="current-time" class="text-xs w-10 text-right">0:00</span>
+                    <div class="relative w-full h-1.5 rounded-full">
+                        <div class="absolute w-full h-full bg-white/20 rounded-full"></div>
+                        <div id="progress-bar-fill" class="h-full bg-blue-500 rounded-full pointer-events-none relative" style="width: 0%;"></div>
+                        <input type="range" id="progress-bar" class="absolute top-1/2 -translate-y-1/2 w-full h-full m-0 p-0" value="0" step="1">
+                    </div>
+                    <span id="duration" class="text-xs w-10">0:00</span>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-end gap-3 w-1/4">
+                 <button id="controls-like-btn" class="like-btn text-[var(--text-secondary)] hover:text-[var(--like-color)] transition-colors text-2xl"><i class="ph ph-heart"></i></button>
+                <button id="volume-btn" class="text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors text-2xl"><i id="volume-icon" class="ph ph-speaker-high"></i></button>
+                <input type="range" id="volume-slider" class="volume-slider w-24 h-1.5 bg-white/20 rounded-full" min="0" max="1" step="0.01" value="1">
+            </div>
+        </div>
+    </div>
+
+    <div id="context-menu" class="context-menu hidden"></div>
+
+    <audio id="audio-player" class="hidden" crossOrigin="anonymous"></audio>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            // --- DATA STRUCTURE ---
+            // musicData = {
+            //   allSongs: [ {id, title, artist, src, cover, duration} ],
+            //   playlists: [ {id, name, songs: [songId, songId]} ],
+            //   favorites: [songId, songId],
+            //   nextPlaylistId: 2
+            // }
+
+            // --- DOM Elements ---
+            const audioPlayer = document.getElementById('audio-player');
+            const playerGrid = document.querySelector('.player-grid');
+            const playlistsSidebar = document.getElementById('playlists-sidebar');
+            const nowPlayingPanel = document.getElementById('now-playing-panel');
+            const sidebarToggleBtn = document.getElementById('sidebar-toggle-btn');
+            const nowPlayingToggleBtn = document.getElementById('now-playing-toggle-btn');
+            const playlistMenuEl = document.getElementById('playlist-menu');
+            const newPlaylistBtn = document.getElementById('new-playlist-btn');
+            const playlistTitleEl = document.getElementById('playlist-title');
+            const mainLikeBtn = document.getElementById('main-like-btn');
+            const controlsLikeBtn = document.getElementById('controls-like-btn');
+            const contextMenuEl = document.getElementById('context-menu');
+
+            // --- Player State (Refactored) ---
+            let musicData = {};
+            let currentPlaylist = []; // The array of song objects currently being displayed
+            let currentSongIndex = -1;
+            let activePlaylistId = 'all';
+
+            // --- Player Settings ---
+            let isPlaying = false;
+            let isShuffle = false;
+            let repeatMode = 'none';
+            let lastVolume = 1;
+            let currentSort = 'default';
+
+            // ... (rest of the state variables: visualizer, drag/drop)
+            // DOM Elements (assuming they are already selected as in the previous script)
+            const playPauseBtn = document.getElementById('play-pause-btn'), playPauseIcon = document.getElementById('play-pause-icon'),
+                  prevBtn = document.getElementById('prev-btn'), nextBtn = document.getElementById('next-btn'),
+                  progressBar = document.getElementById('progress-bar'), progressBarFill = document.getElementById('progress-bar-fill'),
+                  currentTimeEl = document.getElementById('current-time'), durationEl = document.getElementById('duration'),
+                  volumeSlider = document.getElementById('volume-slider'), volumeBtn = document.getElementById('volume-btn'),
+                  volumeIcon = document.getElementById('volume-icon'), shuffleBtn = document.getElementById('shuffle-btn'),
+                  repeatBtn = document.getElementById('repeat-btn'), addSongBtn = document.getElementById('add-song-btn'),
+                  songFileInput = document.getElementById('song-file-input'), playlistEl = document.getElementById('playlist'),
+                  emptyPlaylistEl = document.getElementById('empty-playlist'), searchInput = document.getElementById('search-input'),
+                  sortBtns = document.querySelectorAll('.sort-btn'), clearPlaylistBtn = document.getElementById('clear-playlist-btn'),
+                  themeToggleBtn = document.getElementById('theme-toggle-btn'), themeToggleIcon = themeToggleBtn.querySelector('i'),
+                  visualizerCanvas = document.getElementById('visualizer'), canvasCtx = visualizerCanvas.getContext('2d'),
+                  albumArt = document.getElementById('album-art'), songTitle = document.getElementById('song-title'),
+                  songArtist = document.getElementById('song-artist'), controlAlbumArt = document.getElementById('control-album-art'),
+                  controlSongTitle = document.getElementById('control-song-title'), controlSongArtist = document.getElementById('control-song-artist');
+
+            let audioContext, analyser, source, bufferLength, dataArray, visualizerInitialized = false, draggedItem = null;
+
+
+            // --- Core Functions ---
+            function init() {
+                loadData();
+                loadTheme();
+                loadLayoutState();
+                addEventListeners();
+                renderPlaylistMenu();
+                setActivePlaylist(activePlaylistId);
+            }
+
+            function addEventListeners() {
+                playPauseBtn.addEventListener('click', togglePlayPause);
+                prevBtn.addEventListener('click', playPrevSong);
+                nextBtn.addEventListener('click', playNextSong);
+                audioPlayer.addEventListener('timeupdate', updateProgressBar);
+                audioPlayer.addEventListener('loadedmetadata', updateDuration);
+                audioPlayer.addEventListener('ended', handleSongEnd);
+                progressBar.addEventListener('input', setSeek);
+                volumeSlider.addEventListener('input', setVolume);
+                volumeBtn.addEventListener('click', toggleMute);
+                shuffleBtn.addEventListener('click', toggleShuffle);
+                repeatBtn.addEventListener('click', toggleRepeat);
+                addSongBtn.addEventListener('click', () => songFileInput.click());
+                songFileInput.addEventListener('change', handleFileSelect);
+                searchInput.addEventListener('input', filterAndRenderPlaylist);
+                clearPlaylistBtn.addEventListener('click', clearActivePlaylist);
+                themeToggleBtn.addEventListener('click', toggleTheme);
+                newPlaylistBtn.addEventListener('click', createNewPlaylist);
+                mainLikeBtn.addEventListener('click', toggleCurrentSongFavorite);
+                controlsLikeBtn.addEventListener('click', toggleCurrentSongFavorite);
+                sidebarToggleBtn.addEventListener('click', toggleSidebar);
+                nowPlayingToggleBtn.addEventListener('click', toggleNowPlaying);
+                
+                document.addEventListener('click', () => contextMenuEl.classList.add('hidden'));
+
+                sortBtns.forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        currentSort = btn.dataset.sort;
+                        sortBtns.forEach(b => b.classList.remove('active'));
+                        btn.classList.add('active');
+                        filterAndRenderPlaylist();
+                    });
+                });
+            }
+
+            // --- Layout Management ---
+            function toggleSidebar() {
+                const isCollapsed = playlistsSidebar.classList.toggle('collapsed');
+                localStorage.setItem('sidebarCollapsed', isCollapsed);
+                updateGridLayout();
+            }
+
+            function toggleNowPlaying() {
+                const isCollapsed = nowPlayingPanel.classList.toggle('collapsed');
+                localStorage.setItem('nowPlayingCollapsed', isCollapsed);
+                updateGridLayout();
+            }
+
+            function updateGridLayout() {
+                const sidebarCollapsed = localStorage.getItem('sidebarCollapsed') === 'true';
+                const nowPlayingCollapsed = localStorage.getItem('nowPlayingCollapsed') === 'true';
+                
+                const sidebarWidth = sidebarCollapsed ? '0px' : '250px';
+                const nowPlayingWidth = nowPlayingCollapsed ? '0px' : '300px';
+                
+                playerGrid.style.gridTemplateColumns = `${sidebarWidth} 1fr ${nowPlayingWidth}`;
+
+                // Update icon direction
+                sidebarToggleBtn.querySelector('i').className = `ph ph-caret-${sidebarCollapsed ? 'right' : 'left'} text-lg`;
+                nowPlayingToggleBtn.querySelector('i').className = `ph ph-caret-${nowPlayingCollapsed ? 'left' : 'right'} text-lg`;
+            }
+
+            function loadLayoutState() {
+                const sidebarCollapsed = localStorage.getItem('sidebarCollapsed') === 'true';
+                const nowPlayingCollapsed = localStorage.getItem('nowPlayingCollapsed') === 'true';
+
+                if (sidebarCollapsed) playlistsSidebar.classList.add('collapsed');
+                if (nowPlayingCollapsed) nowPlayingPanel.classList.add('collapsed');
+                
+                updateGridLayout();
+            }
+
+            // --- Data Management (localStorage) ---
+            function loadData() {
+                const data = JSON.parse(localStorage.getItem('musicPlayerData'));
+                if (data && data.allSongs) {
+                    musicData = data;
+                } else {
+                    // Initialize default structure
+                    musicData = {
+                        allSongs: [],
+                        playlists: [],
+                        favorites: [],
+                        nextPlaylistId: 1
+                    };
+                }
+            }
+
+            function saveData() {
+                localStorage.setItem('musicPlayerData', JSON.stringify(musicData));
+            }
+
+            // --- Playlist Management ---
+            function createNewPlaylist() {
+                const name = prompt("Enter playlist name:");
+                if (name) {
+                    const newPlaylist = {
+                        id: musicData.nextPlaylistId++,
+                        name: name,
+                        songs: []
+                    };
+                    musicData.playlists.push(newPlaylist);
+                    saveData();
+                    renderPlaylistMenu();
+                    setActivePlaylist(newPlaylist.id);
+                }
+            }
+            
+            function addSongToPlaylist(songId, playlistId) {
+                const playlist = musicData.playlists.find(p => p.id === playlistId);
+                if (playlist && !playlist.songs.includes(songId)) {
+                    playlist.songs.push(songId);
+                    saveData();
+                     if(activePlaylistId === playlistId) { // Refresh if viewing
+                        setActivePlaylist(playlistId);
+                    }
+                }
+            }
+            
+            function removeSongFromPlaylist(songId, playlistId) {
+                 if (playlistId === 'favorites') {
+                    musicData.favorites = musicData.favorites.filter(id => id !== songId);
+                } else if (playlistId !== 'all') {
+                    const playlist = musicData.playlists.find(p => p.id === playlistId);
+                    if (playlist) {
+                        playlist.songs = playlist.songs.filter(id => id !== songId);
+                    }
+                }
+                saveData();
+                setActivePlaylist(activePlaylistId); // Refresh view
+            }
+            
+            function toggleCurrentSongFavorite() {
+                if (currentSongIndex > -1) {
+                    const song = currentPlaylist[currentSongIndex];
+                    toggleFavorite(song.id);
+                }
+            }
+
+            function toggleFavorite(songId) {
+                const favIndex = musicData.favorites.indexOf(songId);
+                if (favIndex > -1) {
+                    musicData.favorites.splice(favIndex, 1);
+                } else {
+                    musicData.favorites.push(songId);
+                }
+                saveData();
+                updateLikeButtons();
+                renderPlaylistMenu(); // To update song count
+                 if (activePlaylistId === 'favorites') {
+                    setActivePlaylist('favorites');
+                }
+            }
+
+            function setActivePlaylist(playlistId) {
+                activePlaylistId = playlistId;
+                let songsToDisplay = [];
+                let playlistName = "";
+
+                if (playlistId === 'all') {
+                    songsToDisplay = musicData.allSongs;
+                    playlistName = "All Songs";
+                } else if (playlistId === 'favorites') {
+                    songsToDisplay = musicData.allSongs.filter(song => musicData.favorites.includes(song.id));
+                    playlistName = "Liked Songs";
+                } else {
+                    const playlist = musicData.playlists.find(p => p.id === playlistId);
+                    if (playlist) {
+                        songsToDisplay = musicData.allSongs.filter(song => playlist.songs.includes(song.id));
+                        playlistName = playlist.name;
+                    }
+                }
+                currentPlaylist = songsToDisplay;
+                playlistTitleEl.textContent = playlistName;
+                filterAndRenderPlaylist();
+                updatePlaylistMenuUI();
+            }
+
+            function clearActivePlaylist() {
+                if (confirm(`Are you sure you want to clear the "${playlistTitleEl.textContent}" playlist?`)) {
+                    if (activePlaylistId === 'all') {
+                        musicData.allSongs = [];
+                        musicData.playlists.forEach(p => p.songs = []);
+                        musicData.favorites = [];
+                    } else if (activePlaylistId === 'favorites') {
+                        musicData.favorites = [];
+                    } else {
+                         const playlist = musicData.playlists.find(p => p.id === activePlaylistId);
+                         if(playlist) playlist.songs = [];
+                    }
+                    saveData();
+                    setActivePlaylist(activePlaylistId);
+                }
+            }
+            
+             function handleFileSelect(e) {
+                const files = Array.from(e.target.files);
+                if (!files.length) return;
+
+                files.forEach(file => {
+                    const url = URL.createObjectURL(file);
+                    const songId = Date.now().toString() + file.name; // Simple unique ID
+                     
+                    window.jsmediatags.read(file, {
+                        onSuccess: (tag) => {
+                            const tags = tag.tags;
+                            let cover = 'https://placehold.co/400x400/1f2937/9ca3af?text=Music';
+                            if (tags.picture) {
+                                let base64String = btoa(String.fromCharCode.apply(null, tags.picture.data));
+                                cover = `data:${tags.picture.format};base64,${base64String}`;
+                            }
+                            const newSong = {
+                                id: songId,
+                                title: tags.title || file.name.replace(/\.[^/.]+$/, ""),
+                                artist: tags.artist || 'Unknown Artist',
+                                src: url, cover, duration: null
+                            };
+                            musicData.allSongs.push(newSong);
+                            saveData();
+                            setActivePlaylist(activePlaylistId);
+                            renderPlaylistMenu();
+                        },
+                        onError: (error) => {
+                             const newSong = {
+                                id: songId,
+                                title: file.name.replace(/\.[^/.]+$/, ""),
+                                artist: 'Unknown Artist',
+                                src: url, cover: 'https://placehold.co/400x400/1f2937/9ca3af?text=Music', duration: null
+                            };
+                            musicData.allSongs.push(newSong);
+                            saveData();
+                            setActivePlaylist(activePlaylistId);
+                            renderPlaylistMenu();
+                        }
+                    });
+                });
+            }
+
+
+            // --- UI Rendering ---
+            function renderPlaylistMenu() {
+                playlistMenuEl.innerHTML = `
+                    <li class="playlist-menu-item" data-id="all">
+                        <i class="ph ph-files text-lg"></i><span>All Songs (${musicData.allSongs.length})</span>
+                    </li>
+                    <li class="playlist-menu-item" data-id="favorites">
+                        <i class="ph ph-heart text-lg"></i><span>Liked Songs (${musicData.favorites.length})</span>
+                    </li>
+                    <hr class="border-white/10 my-2">
+                `;
+                musicData.playlists.forEach(p => {
+                    playlistMenuEl.innerHTML += `
+                     <li class="playlist-menu-item" data-id="${p.id}">
+                        <i class="ph ph-music-notes text-lg"></i><span>${p.name} (${p.songs.length})</span>
+                     </li>`;
+                });
+                
+                playlistMenuEl.querySelectorAll('.playlist-menu-item').forEach(item => {
+                    item.addEventListener('click', () => setActivePlaylist(item.dataset.id === 'favorites' ? 'favorites' : item.dataset.id === 'all' ? 'all' : parseInt(item.dataset.id)));
+                });
+                updatePlaylistMenuUI();
+            }
+            
+            function updatePlaylistMenuUI() {
+                document.querySelectorAll('.playlist-menu-item').forEach(item => {
+                     item.classList.toggle('active', item.dataset.id == activePlaylistId);
+                });
+            }
+
+            function updateLikeButtons() {
+                const song = currentSongIndex > -1 ? currentPlaylist[currentSongIndex] : null;
+                const isLiked = song ? musicData.favorites.includes(song.id) : false;
+                mainLikeBtn.classList.toggle('liked', isLiked);
+                controlsLikeBtn.classList.toggle('liked', isLiked);
+            }
+            
+             function renderPlaylist(songsToRender) {
+                playlistEl.innerHTML = '';
+                emptyPlaylistEl.style.display = songsToRender.length === 0 ? 'block' : 'none';
+
+                songsToRender.forEach((song, displayIndex) => {
+                    const li = document.createElement('li');
+                    li.className = 'playlist-item flex items-center justify-between p-3 rounded-lg hover:bg-[var(--hover-bg-color)] cursor-pointer transition-colors group';
+                    li.dataset.songId = song.id;
+                    li.dataset.index = displayIndex; // Index within the currently displayed list
+                    li.draggable = true;
+
+                    const isLiked = musicData.favorites.includes(song.id);
+
+                    li.innerHTML = `
+                        <div class="flex items-center gap-4 overflow-hidden">
+                            <span class="text-sm w-5 text-[var(--text-tertiary)]">${displayIndex + 1}</span>
+                            <img src="${song.cover}" class="w-10 h-10 rounded object-cover">
+                            <div class="truncate">
+                                <p class="font-medium truncate">${song.title}</p>
+                                <p class="text-sm truncate">${song.artist}</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-4 opacity-0 group-hover:opacity-100 transition-opacity">
+                             <button class="like-btn text-lg ${isLiked ? 'liked' : ''}"><i class="ph ph-heart"></i></button>
+                             <button class="add-to-playlist-btn text-lg"><i class="ph ph-plus"></i></button>
+                             <button class="remove-from-playlist-btn text-lg"><i class="ph ph-trash"></i></button>
+                        </div>
+                    `;
+                    
+                    li.querySelector('.like-btn').addEventListener('click', (e) => { e.stopPropagation(); toggleFavorite(song.id); filterAndRenderPlaylist(); });
+                    li.querySelector('.add-to-playlist-btn').addEventListener('click', (e) => { e.stopPropagation(); showAddToPlaylistMenu(song.id, e.currentTarget); });
+                    li.querySelector('.remove-from-playlist-btn').addEventListener('click', (e) => { e.stopPropagation(); removeSongFromPlaylist(song.id, activePlaylistId); });
+
+                    li.addEventListener('click', () => {
+                       currentSongIndex = displayIndex;
+                       loadSong(currentSongIndex);
+                       playSong();
+                    });
+                    
+                    // Add Drag and Drop later if needed
+                    playlistEl.appendChild(li);
+                });
+                updatePlaylistUI();
+            }
+            
+            function updatePlaylistUI() {
+                document.querySelectorAll('.playlist-item').forEach((item) => {
+                    item.classList.toggle('playing', parseInt(item.dataset.index) === currentSongIndex);
+                });
+            }
+
+            function showAddToPlaylistMenu(songId, button) {
+                contextMenuEl.innerHTML = '<ul class="text-sm"></ul>';
+                const ul = contextMenuEl.querySelector('ul');
+                if (musicData.playlists.length === 0) {
+                    ul.innerHTML = '<li class="px-3 py-1 text-[var(--text-tertiary)]">No playlists yet.</li>';
+                } else {
+                    musicData.playlists.forEach(p => {
+                        const li = document.createElement('li');
+                        li.className = "px-3 py-1 rounded cursor-pointer hover:bg-[var(--hover-bg-color)]";
+                        li.textContent = p.name;
+                        li.onclick = () => addSongToPlaylist(songId, p.id);
+                        ul.appendChild(li);
+                    });
+                }
+                const rect = button.getBoundingClientRect();
+                contextMenuEl.style.top = `${rect.bottom + 5}px`;
+                contextMenuEl.style.left = `${rect.left - 100}px`;
+                contextMenuEl.classList.remove('hidden');
+            }
+
+
+            // --- Refactored Player Controls ---
+            function playSong() {
+                 if (currentSongIndex === -1 && currentPlaylist.length > 0) {
+                    currentSongIndex = 0;
+                    loadSong(currentSongIndex);
+                }
+                if(currentPlaylist.length > 0) {
+                    audioPlayer.play();
+                    isPlaying = true;
+                    updatePlayPauseIcon();
+                    updateNowPlayingUI();
+                    updatePlaylistUI();
+                }
+            }
+
+            function playPrevSong() {
+                if (currentPlaylist.length === 0) return;
+                currentSongIndex = (currentSongIndex - 1 + currentPlaylist.length) % currentPlaylist.length;
+                loadSong(currentSongIndex);
+                playSong();
+            }
+
+            function playNextSong() {
+                 if (currentPlaylist.length === 0) return;
+                if (isShuffle) {
+                    currentSongIndex = Math.floor(Math.random() * currentPlaylist.length);
+                } else {
+                    currentSongIndex = (currentSongIndex + 1) % currentPlaylist.length;
+                }
+                loadSong(currentSongIndex);
+                playSong();
+            }
+
+            function loadSong(index) {
+                if (index < 0 || index >= currentPlaylist.length) return;
+                const song = currentPlaylist[index];
+                audioPlayer.src = song.src;
+                updateNowPlayingUI();
+                updatePlaylistUI();
+            }
+
+            function updateNowPlayingUI() {
+                if (currentSongIndex < 0 || currentSongIndex >= currentPlaylist.length) {
+                    // Reset UI
+                    albumArt.src = 'https://placehold.co/400x400/1f2937/9ca3af?text=Music'; songTitle.textContent = 'No Song Playing'; songArtist.textContent = 'Add songs to the library';
+                    controlAlbumArt.src = 'https://placehold.co/64x64/1f2937/9ca3af?text=.'; controlSongTitle.textContent = 'No Song'; controlSongArtist.textContent = 'Select a song';
+                } else {
+                    const song = currentPlaylist[currentSongIndex];
+                    albumArt.src = song.cover; songTitle.textContent = song.title; songArtist.textContent = song.artist;
+                    controlAlbumArt.src = song.cover; controlSongTitle.textContent = song.title; controlSongArtist.textContent = song.artist;
+                }
+                updateLikeButtons();
+            }
+
+            // --- Sort & Filter ---
+            function filterAndRenderPlaylist() {
+                const searchTerm = searchInput.value.toLowerCase();
+                let songsToRender = [...currentPlaylist].filter(song => 
+                    song.title.toLowerCase().includes(searchTerm) ||
+                    song.artist.toLowerCase().includes(searchTerm)
+                );
+                
+                // Sorting
+                if (currentSort === 'title') {
+                    songsToRender.sort((a, b) => a.title.localeCompare(b.title));
+                } else if (currentSort === 'artist') {
+                     songsToRender.sort((a, b) => a.artist.localeCompare(b.artist));
+                }
+                
+                // Update currentSongIndex based on the filtered/sorted list
+                const currentSong = audioPlayer.src ? currentPlaylist.find(s => s.src === audioPlayer.src) : null;
+                currentSongIndex = currentSong ? songsToRender.indexOf(currentSong) : -1;
+
+                renderPlaylist(songsToRender);
+            }
+
+            // (The rest of the functions like togglePlayPause, pauseSong, time/volume updates, theme, visualizer, formatTime remain largely the same)
+            // Stubs for brevity, assuming full code is present
+            function togglePlayPause() { if (currentPlaylist.length === 0) return; if (!visualizerInitialized) setupVisualizer(); isPlaying ? pauseSong() : playSong(); }
+            function pauseSong() { audioPlayer.pause(); isPlaying = false; updatePlayPauseIcon(); }
+            function updatePlayPauseIcon() { playPauseIcon.className = isPlaying ? 'ph ph-pause' : 'ph ph-play'; }
+            function updateProgressBar() { if (audioPlayer.duration) { const p = (audioPlayer.currentTime / audioPlayer.duration) * 100; progressBar.value = audioPlayer.currentTime; progressBarFill.style.width = `${p}%`; currentTimeEl.textContent = formatTime(audioPlayer.currentTime); } }
+            function updateDuration() { durationEl.textContent = formatTime(audioPlayer.duration); progressBar.max = audioPlayer.duration; if (currentSongIndex > -1 && !currentPlaylist[currentSongIndex].duration) { currentPlaylist[currentSongIndex].duration = audioPlayer.duration; saveData(); } }
+            function setSeek(e) { audioPlayer.currentTime = e.target.value; }
+            function setVolume(e) { audioPlayer.volume = e.target.value; audioPlayer.muted = false; lastVolume = audioPlayer.volume; updateVolumeIcon(); }
+            function toggleMute() { if (audioPlayer.muted || audioPlayer.volume === 0) { audioPlayer.muted = false; audioPlayer.volume = lastVolume > 0 ? lastVolume : 1; volumeSlider.value = audioPlayer.volume; } else { lastVolume = audioPlayer.volume; audioPlayer.muted = true; volumeSlider.value = 0; } updateVolumeIcon(); }
+            function updateVolumeIcon() { const v = audioPlayer.volume; if (v === 0 || audioPlayer.muted) volumeIcon.className = 'ph ph-speaker-slash'; else if (v < 0.5) volumeIcon.className = 'ph ph-speaker-low'; else volumeIcon.className = 'ph ph-speaker-high'; }
+            function toggleShuffle() { isShuffle = !isShuffle; shuffleBtn.classList.toggle('active', isShuffle); }
+            function toggleRepeat() { if (repeatMode === 'none') repeatMode = 'all'; else if (repeatMode === 'all') repeatMode = 'one'; else repeatMode = 'none'; repeatBtn.innerHTML = repeatMode === 'one' ? '<i class="ph ph-repeat-once"></i>' : '<i class="ph ph-repeat"></i>'; repeatBtn.classList.toggle('active', repeatMode !== 'none'); }
+            function handleSongEnd() { if (repeatMode === 'one') { playSong(); } else if (currentSongIndex === currentPlaylist.length - 1 && repeatMode === 'none' && !isShuffle) { pauseSong(); } else { playNextSong(); } }
+            function toggleTheme() { const i = document.documentElement.classList.toggle('light'); localStorage.setItem('musicPlayerTheme', i ? 'light' : 'dark'); updateThemeIcon(i); }
+            function loadTheme() { const t = localStorage.getItem('musicPlayerTheme') === 'light'; if(t) document.documentElement.classList.add('light'); updateThemeIcon(t); }
+            function updateThemeIcon(isLight) { themeToggleIcon.className = isLight ? 'ph ph-moon text-xl' : 'ph ph-sun text-xl'; }
+            function setupVisualizer() { audioContext = new (window.AudioContext || window.webkitAudioContext)(); analyser = audioContext.createAnalyser(); source = audioContext.createMediaElementSource(audioPlayer); source.connect(analyser); analyser.connect(audioContext.destination); analyser.fftSize = 256; bufferLength = analyser.frequencyBinCount; dataArray = new Uint8Array(bufferLength); visualizerInitialized = true; drawVisualizer(); }
+            function drawVisualizer() { requestAnimationFrame(drawVisualizer); if(!isPlaying || !visualizerInitialized) return; analyser.getByteFrequencyData(dataArray); canvasCtx.clearRect(0, 0, visualizerCanvas.width, visualizerCanvas.height); const barWidth = (visualizerCanvas.width / bufferLength) * 2.5; let barHeight, x=0; for(let i=0; i<bufferLength; i++) { barHeight=dataArray[i]*0.75; const c=getComputedStyle(document.documentElement).getPropertyValue('--accent-color').trim(); canvasCtx.fillStyle=c; canvasCtx.fillRect(x, visualizerCanvas.height-barHeight/2, barWidth, barHeight/2); x+=barWidth+1; } }
+            function formatTime(s) { if (isNaN(s)) return '0:00'; const m = Math.floor(s / 60); const sc = Math.floor(s % 60); return `${m}:${sc < 10 ? '0' : ''}${sc}`; }
+
+            init();
+        });
+    </script>
+
+</body>
+</html>
+
